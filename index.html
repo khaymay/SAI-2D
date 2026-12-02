@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <title>SAI 2D • 5-Model Chained Ensemble</title>
+  <title>SAI 2D • 5-Model Live Ensemble</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -14,7 +14,7 @@
         <div class="brand-badge">2D</div>
         <div>
           <h1 class="brand-title">SAI 2D</h1>
-          <p class="brand-sub">5-Model Chained Ensemble • MMT</p>
+          <p class="brand-sub">5-Model Live Ensemble • MMT</p>
         </div>
       </div>
 
@@ -58,7 +58,7 @@
     <nav class="primary-nav" id="primaryNav" aria-label="Primary Sections">
       <button class="nav-tab active" data-tab="upcoming">
         <span class="nav-icon">🎯</span>
-        <span>Upcoming</span>
+        <span>Next Pick</span>
       </button>
       <button class="nav-tab" data-tab="history">
         <span class="nav-icon">📅</span>
@@ -74,22 +74,22 @@
       </button>
     </nav>
 
-    <!-- TAB 1: UPCOMING PICKS (CORE TOP-3 vs EXTENDED 4-6 + CONFIDENCE SCORE) -->
+    <!-- TAB 1: NEXT IMMEDIATE DRAW PICK (LIVE_LAG ONLY) -->
     <main class="tab-panel active" id="tab-upcoming">
       <div id="upcomingContainer" class="cards-stack"></div>
     </main>
 
-    <!-- TAB 2: WINNING HISTORY (FULL MULTI-YEAR BROWSER) -->
+    <!-- TAB 2: WINNING HISTORY (1-31 MONTHLY CALENDAR GRID) -->
     <main class="tab-panel" id="tab-history">
       <section class="card">
         <div class="history-controls">
-          <h2 class="section-title">Full Winning History</h2>
+          <h2 class="section-title">Monthly Winning Calendar</h2>
           <div class="history-filters">
             <select id="historyYearSelect" class="select-input"></select>
             <select id="historyMonthSelect" class="select-input"></select>
           </div>
         </div>
-        <div id="historyList" class="history-list"></div>
+        <div id="historyList"></div>
       </section>
     </main>
 
@@ -109,7 +109,6 @@
 
         <div class="stats-grid-4 compact" id="winlogWeeklyStats"></div>
 
-        <!-- Distinct Sub-Filter Chips with Color Dots & Counts -->
         <div class="filter-bar">
           <span class="filter-prefix">FILTER:</span>
           <div class="filter-chips" id="winlogFilterChips"></div>
@@ -124,13 +123,13 @@
       <section class="card">
         <div class="weights-header">
           <h2 class="section-title">5-Model Committee Weights</h2>
-          <p class="section-sub">Guarded [14%–28%] • Majority-Protected Anchors</p>
+          <p class="section-sub" id="weightsSubText">Guarded [14%–28%] • Temperature-Smoothed Blend</p>
         </div>
         <div id="weightsContainer" class="weights-stack"></div>
       </section>
     </main>
 
-    <!-- Floating / Bottom Draw Logger -->
+    <!-- Draw Logger -->
     <section class="card logger-card">
       <div class="logger-header">
         <h3 class="section-title">Log Draw Result</h3>
