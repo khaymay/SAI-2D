@@ -14,7 +14,7 @@ const MODEL_LABELS = {
 let drawsData = [];
 let predData = null;
 let droughtMode = "any_pos_gaps";
-let topWeekOffset = 0; // 0 = This Week, 1 = Last Week
+let topWeekOffset = 0;
 let winlogWeekIdx = 0;
 let winlogOutcomeFilter = "ALL";
 
@@ -159,24 +159,25 @@ function renderDroughtRadar() {
   }
 }
 
-/* 3. Upcoming Picks with Core Top-3 vs Extended 4-6 & Confidence Score */
+/* 3. Single-Slot Next Immediate Draw Card (LIVE_LAG Only) */
 function renderUpcoming() {
   const container = document.getElementById("upcomingContainer");
   container.innerHTML = "";
-  const upcoming = predData.upcoming || [];
+  const upcoming = (predData.upcoming || []).slice(0, 1);
 
-  upcoming.forEach((slot, idx) => {
-    const isLive = idx === 0;
+  upcoming.forEach((slot) => {
     const conf = slot.confidence || { score: 0, tier: "LOW", label: "LOW / SPLIT" };
     const corePairs = (slot.top_pairs || []).slice(0, 3);
     const extPairs = (slot.top_pairs || []).slice(3, 6);
+    const activeCount = (slot.active_models || Object.keys(slot.models || {})).length;
 
     const renderPairPills = (list, isCore) =>
       list
-        .map(
-          (p) =>
-            `<div class="pair-pill ${isCore ? "core" : ""}">${p.pair}<span>(${(p.prob * 100).toFixed(2)}%)</span></div>`
-        )
+        .map((p) => {
+          const cls = p.is_wildcard ? "wildcard" : isCore ? "core" : "";
+          const wcBadge = p.is_wildcard ? `<span class="wc-tag">WILDCARD</span>` : "";
+          return `<div class="pair-pill ${cls}">${p.pair}<span>(${(p.prob * 100).toFixed(2)}%)</span>${wcBadge}</div>`;
+        })
         .join("");
 
     const modelRowsHtml = Object.entries(slot.models || {})
@@ -197,14 +198,12 @@ function renderUpcoming() {
       .join("");
 
     const card = document.createElement("article");
-    card.className = `pred-card ${isLive ? "live-slot" : ""}`;
+    card.className = "pred-card";
     card.innerHTML = `
       <div class="pred-card-head">
         <div class="pred-date-group">
           <span class="pred-date-title">${slot.short_date} (${slot.day_full})</span>
-          <span class="badge ${isLive ? "badge-live" : "badge-chained"}">
-            ${isLive ? "Next Live Draw" : `Chained #${idx + 1}`}
-          </span>
+          <span class="badge badge-live">Next Live Draw • ${activeCount}/5 Active</span>
         </div>
         <div class="pred-date-group">
           <span class="conf-badge conf-${conf.tier}">${conf.label} • ${conf.score}/100</span>
@@ -244,7 +243,7 @@ function renderUpcoming() {
           : ""
       }
 
-      <details ${isLive ? "open" : ""}>
+      <details open>
         <summary class="breakdown-toggle">5-Model Breakdown & Probabilities</summary>
         <div class="model-rows">${modelRowsHtml}</div>
       </details>
@@ -286,10 +285,9 @@ function renderHistory() {
   }
 
   const selYear = parseInt(yearSel.value, 10);
-  const selMonth = parseInt(monthSel.value, 10); // 1..12
+  const selMonth = parseInt(monthSel.value, 10);
   const holidaysMap = predData.thai_holidays || {};
 
-  // Index draws for selected month by day-of-month
   const dayDrawMap = {};
   drawsData.forEach((r) => {
     const [m, d, y] = r.Date.split("/").map(Number);
@@ -299,7 +297,7 @@ function renderHistory() {
     }
   });
 
-  const firstWeekday = new Date(selYear, selMonth - 1, 1).getDay(); // 0=Sun..6=Sat
+  const firstWeekday = new Date(selYear, selMonth - 1, 1).getDay();
   const daysInMonth = new Date(selYear, selMonth, 0).getDate();
   const monthHolidays = [];
 
@@ -316,7 +314,6 @@ function renderHistory() {
     <div class="cal-grid">
   `;
 
-  // Leading empty cells before the 1st of the month
   for (let i = 0; i < firstWeekday; i++) {
     html += `<div class="cal-cell empty"></div>`;
   }
@@ -388,7 +385,7 @@ function renderHistory() {
   document.getElementById("historyList").innerHTML = html;
 }
 
-/* 5. Win Log Tab with Weekly Pager, Color-Dotted Filter Chips & Actual Prob Lookup */
+/* 5. Win Log Tab */
 function groupHistoryByWeek(historyList) {
   const map = new Map();
   historyList.forEach((item) => {
@@ -484,7 +481,9 @@ function renderWinLog() {
 
   document.getElementById("winlogCards").innerHTML = visibleItems
     .map((item) => {
-      const pairsStr = (item.top_pairs || []).map((p) => p.pair).join(", ");
+      const pairsStr = (item.top_pairs || [])
+        .map((p) => (p.is_wildcard ? `${p.pair} (WC)` : p.pair))
+        .join(", ");
       const lookup = item.actual_prob_lookup || {};
       const lookupParts = Object.entries(lookup).map(([k, v]) => {
         const name = k === "Consensus" ? "Consensus" : MODEL_LABELS[k] || k;
@@ -530,6 +529,7 @@ function renderWinLog() {
 function renderWeights() {
   const weights = predData.model_weights || {};
   const stats = predData.model_stats || {};
+  const statusMap = predData.model_status || {};
   const container = document.getElementById("weightsContainer");
 
   container.innerHTML = Object.keys(MODEL_LABELS)
@@ -539,11 +539,12 @@ function renderWeights() {
       const ev = st.evaluated || 0;
       const avg = ev ? (st.total_points / ev).toFixed(2) : "0.00";
       const ancRate = ev ? ((st.anchor_hits / ev) * 100).toFixed(1) : "0.0";
+      const runStatus = statusMap[mKey] && statusMap[mKey] !== "active" ? ` • ${statusMap[mKey]}` : "";
 
       return `
         <div class="weight-card">
           <div class="weight-top">
-            <span class="section-title">${MODEL_LABELS[mKey]}</span>
+            <span class="section-title">${MODEL_LABELS[mKey]}${runStatus}</span>
             <span class="weight-pill">${wt}% wt</span>
           </div>
           <div class="model-detail">Score: <strong>${(st.total_points || 0).toFixed(1)} pts</strong> (Avg: ${avg}/draw)</div>
@@ -558,12 +559,13 @@ function renderWeights() {
 /* 7. Draw Logger + GitHub API Commit */
 function populateLoggerSlots() {
   const sel = document.getElementById("slotSelect");
-  const openRows = drawsData.filter((r) => r.Winning_Number === "").slice(0, 10);
+  const openRows = drawsData.filter((r) => r.Winning_Number === "").slice(0, 6);
   sel.innerHTML = openRows
-    .map((r) => {
+    .map((r, idx) => {
       const dt = parseDateMDY(r.Date);
       const sess = r.Is_PM === "1" ? "PM" : "AM";
-      return `<option value="${r.Session_ID}">${formatShortDate(dt)} (${sess}) — Slot #${r.Session_ID}</option>`;
+      const prefix = idx === 0 ? "▶ NEXT: " : "";
+      return `<option value="${r.Session_ID}">${prefix}${formatShortDate(dt)} (${sess}) — Slot #${r.Session_ID}</option>`;
     })
     .join("");
 }
@@ -603,7 +605,7 @@ async function commitDrawsCsv(updatedRows, message) {
     statusEl.textContent = "GitHub save failed. Check your token permissions.";
     return false;
   }
-  statusEl.textContent = "Saved! GitHub Action is updating predictions (~45s)...";
+  statusEl.textContent = "Saved! GitHub Action is predicting next live draw (~45s)...";
   return true;
 }
 
@@ -611,7 +613,6 @@ async function commitDrawsCsv(updatedRows, message) {
 document.addEventListener("DOMContentLoaded", () => {
   fetchData();
 
-  // Primary Navigation Tabs
   document.getElementById("primaryNav").addEventListener("click", (e) => {
     const btn = e.target.closest(".nav-tab");
     if (!btn) return;
@@ -621,7 +622,6 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
   });
 
-  // This Week / Last Week Toggle + Swipe
   document.querySelectorAll(".week-toggle-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       topWeekOffset = parseInt(btn.dataset.weekOffset, 10);
@@ -645,7 +645,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }, { passive: true });
 
-  // Drought Radar Tabs
   document.getElementById("droughtTabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".drought-tab");
     if (!btn) return;
@@ -655,7 +654,6 @@ document.addEventListener("DOMContentLoaded", () => {
     renderDroughtRadar();
   });
 
-  // Win Log Week Pager & Filter Chips
   document.getElementById("winlogPrevWeek").addEventListener("click", () => {
     winlogWeekIdx += 1;
     renderWinLog();
@@ -671,11 +669,9 @@ document.addEventListener("DOMContentLoaded", () => {
     renderWinLog();
   });
 
-  // History Calendar Filters
   document.getElementById("historyYearSelect").addEventListener("change", renderHistory);
   document.getElementById("historyMonthSelect").addEventListener("change", renderHistory);
 
-  // Save Draw Result
   document.getElementById("saveDrawBtn").addEventListener("click", async () => {
     const sid = document.getElementById("slotSelect").value;
     const rawVal = document.getElementById("winningInput").value.trim();
@@ -693,7 +689,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Undo Last Completed Draw
   document.getElementById("undoLastBtn").addEventListener("click", async () => {
     const completed = drawsData.filter((r) => r.Winning_Number !== "");
     if (!completed.length) return;
@@ -708,7 +703,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Refresh & Token Modal
   document.getElementById("refreshBtn").addEventListener("click", fetchData);
   document.getElementById("tokenBtn").addEventListener("click", () => {
     document.getElementById("patInput").value = getPat();
