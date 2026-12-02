@@ -17,10 +17,10 @@ MODEL_NAMES = ["TabPFN_3.5", "LightGBM", "CatBoost", "L2_Logistic", "Bayesian_Ma
 YANGON_TZ = timezone(timedelta(hours=6, minutes=30))
 ROLLING_WINDOW = 600
 DATE_FMT = "%m/%d/%Y"
+BLEND_TEMPERATURE = 1.65  # Smooths extreme single-model spikes before consensus blending
 
 # Precomputed (10, 10) lookup matrix of Brake = (t + u) % 10
 BRAKE_IDX = (np.arange(10)[:, None] + np.arange(10)[None, :]) % 10
-# Uniform 100-bin baseline Brier score: sum_{k=0}^{99} (0.01 - y_k)^2 = 0.99 * (0.01^2) + (0.99^2) = 0.9802
 UNIFORM_BRIER_REF = 0.9802
 
 
@@ -92,7 +92,7 @@ def load_existing_predictions() -> dict:
 def ensure_future_slots(df: pd.DataFrame, th_map: dict[str, str], min_open_slots: int = 10) -> pd.DataFrame:
     """
     Removes any unplayed open rows that fall on Thai SET public holidays,
-    then generates at least `min_open_slots` (10 = full 5-day week) valid trading slots.
+    then keeps at least `min_open_slots` valid trading slots in draws.csv for the logger UI.
     """
     is_open = df["Winning_Number"].isna()
     is_hol = df["Date"].astype(str).str.strip().isin(th_map.keys())
@@ -139,9 +139,9 @@ def ensure_future_slots(df: pd.DataFrame, th_map: dict[str, str], min_open_slots
 
 def build_features(data: pd.DataFrame):
     """
-    Returns (full_feature_df, tree_feature_cols, tabpfn_hybrid_cols).
-    TabPFN-3.5 gets a 28-feature hybrid matrix (18 temporal/lag features + 10 DoW x Session
-    any-position base rates) to prevent static anchor repetition while preserving token efficiency.
+    Computes strictly causal historical features up to the next immediate draw.
+    TabPFN-3.5 uses a 28-feature hybrid matrix (18 temporal/lag features + 10 DoW x Session
+    any-position base rates).
     """
     d = data.copy()
     date_dt = parse_dates_series(d["Date"])
@@ -270,11 +270,15 @@ def combine_t_u_brake(pt: np.ndarray, pu: np.ndarray, pb: np.ndarray) -> np.ndar
     return grid / grid.sum()
 
 
-def predict_bayesian_pure_transition(hist: pd.DataFrame, target_row: pd.Series, last_observed_num: int) -> np.ndarray:
-    """
-    Model 5: Pure Day-of-Week x Session + Intraday/Overnight Markov Transition.
-    Uses only observed historical draws and explicit lag state without mutating ground truth.
-    """
+def temperature_smooth_grid(grid: np.ndarray, temperature: float = BLEND_TEMPERATURE) -> np.ndarray:
+    """Applies temperature scaling (p ** (1/T)) so sharp tree spikes blend evenly with calibrated models."""
+    p = np.maximum(np.asarray(grid, dtype=float), 1e-8)
+    scaled = np.power(p, 1.0 / temperature)
+    return scaled / scaled.sum()
+
+
+def predict_bayesian_pure_transition(hist: pd.DataFrame, target_row: pd.Series) -> np.ndarray:
+    """Model 5: Pure Day-of-Week x Session + Intraday/Overnight Markov Transition on observed history."""
     nums = hist["Winning_Number"].astype(int).values
     tens = nums // 10
     units = nums % 10
@@ -288,7 +292,8 @@ def predict_bayesian_pure_transition(hist: pd.DataFrame, target_row: pd.Series, 
     sub_nums = nums[mask]
     p_exact_dow = (np.bincount(sub_nums, minlength=100) + 0.60) / (len(sub_nums) + 60.0)
 
-    last_t, last_u = int(last_observed_num) // 10, int(last_observed_num) % 10
+    last_num = int(nums[-1])
+    last_t, last_u = last_num // 10, last_num % 10
     t_mat = np.ones((10, 10)) * 2.0
     u_mat = np.ones((10, 10)) * 2.0
     trans_mask = is_pm_hist[1:] == t_pm
@@ -318,8 +323,7 @@ def fit_ml_models(
 ):
     """
     Fits 3 heads (Tens, Units, Modulo-10 Brake).
-    LightGBM and CatBoost handle NaNs natively without aggregate imputation leakage;
-    L2_Logistic uses a causal imputer fitted strictly on X_train_full.
+    LightGBM and CatBoost handle NaNs natively; L2_Logistic uses causal training-window imputation.
     """
     y_t = y_num // 10
     y_u = y_num % 10
@@ -385,61 +389,6 @@ def fit_ml_models(
     return models, status
 
 
-def build_chained_row_features(
-    base_row: pd.Series,
-    propagated_lags: list[int],
-    tree_cols: list[str],
-    hybrid_cols: list[str],
-    hist_df: pd.DataFrame,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """
-    Constructs a single forecast feature row for chained future slots (`step_idx > 0`)
-    using explicitly propagated lag draws without mutating observed ground truth or
-    recomputing full-dataset rolling statistics inside the loop.
-    """
-    dt = datetime.strptime(str(base_row["Date"]).strip(), DATE_FMT)
-    doy = int(base_row["Day_of_Year"])
-    dow = int(dt.weekday())
-    is_pm = int(base_row["Is_PM"])
-
-    row_dict = {col: np.nan for col in tree_cols}
-    row_dict["Year"] = int(base_row["Year"])
-    row_dict["Day_of_Year"] = doy
-    row_dict["Is_PM"] = is_pm
-    row_dict["DayOfWeek"] = dow
-    row_dict["sin_doy"] = float(np.sin(2 * np.pi * doy / 365.25))
-    row_dict["cos_doy"] = float(np.cos(2 * np.pi * doy / 365.25))
-
-    lag_map = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 10: 9}
-    for lag, idx in lag_map.items():
-        if idx < len(propagated_lags):
-            val = float(propagated_lags[idx])
-            t_val = float(int(val) // 10)
-            u_val = float(int(val) % 10)
-            b_val = float((int(t_val) + int(u_val)) % 10)
-            row_dict[f"lag_{lag}_num"] = val
-            row_dict[f"lag_{lag}_tens"] = t_val
-            row_dict[f"lag_{lag}_units"] = u_val
-            row_dict[f"lag_{lag}_brake"] = b_val
-
-    if not np.isnan(row_dict.get("lag_1_tens", np.nan)):
-        row_dict["lag1_t_x_pm"] = row_dict["lag_1_tens"] * is_pm
-        row_dict["lag1_u_x_pm"] = row_dict["lag_1_units"] * is_pm
-        row_dict["lag1_is_double"] = float(row_dict["lag_1_tens"] == row_dict["lag_1_units"])
-
-    # Carry forward latest observed DoW x Session rates and recent rolling digit frequencies
-    if len(hist_df) > 0:
-        last_hist = hist_df.iloc[-1]
-        for col in tree_cols:
-            if col.startswith("dow_pm_") or col.startswith("tens_roll") or col.startswith("units_roll") or col.startswith("recent_carry_"):
-                if col in last_hist.index:
-                    row_dict[col] = last_hist[col]
-
-    full_df = pd.DataFrame([row_dict])[tree_cols]
-    hybrid_df = full_df[hybrid_cols]
-    return full_df, hybrid_df
-
-
 def grid_to_anchor_probs(p_100: np.ndarray) -> np.ndarray:
     mat = p_100.reshape(10, 10)
     p_t = mat.sum(axis=1)
@@ -448,7 +397,6 @@ def grid_to_anchor_probs(p_100: np.ndarray) -> np.ndarray:
 
 
 def score_probability_grid(grid_100: list[float], actual: int) -> tuple[float, float]:
-    """Computes single-draw multi-class log-loss and Brier score over 100 outcomes."""
     probs = np.clip(np.asarray(grid_100, dtype=float), 1e-6, 1.0)
     probs = probs / probs.sum()
     ll = float(-np.log(probs[actual]))
@@ -513,10 +461,6 @@ def evaluate_model_draw(m_info: dict, actual: int) -> dict:
 
 
 def apply_weight_guardrails(raw_weights: dict[str, float], floor: float = 0.14, cap: float = 0.28) -> dict[str, float]:
-    """
-    Clips committee weights to [14%, 28%] so no single model can override a 3-model majority,
-    and re-normalizes so weights sum cleanly to 1.0.
-    """
     w = {m: float(v) for m, v in raw_weights.items()}
     s = sum(w.values())
     w = {m: v / s for m, v in w.items()}
@@ -549,7 +493,6 @@ def apply_weight_guardrails(raw_weights: dict[str, float], floor: float = 0.14, 
 
 
 def grade_consensus_item(item: dict, row: pd.Series) -> dict:
-    """Computes consensus outcome, actual string, anchor flags, and full grid actual lookup."""
     actual = int(row["Winning_Number"])
     act_str = f"{actual:02d}"
     rev_str = f"{actual % 10}{actual // 10}"
@@ -597,11 +540,6 @@ def grade_consensus_item(item: dict, row: pd.Series) -> dict:
 
 
 def score_completed_sessions(df: pd.DataFrame, state: dict) -> dict:
-    """
-    Grades newly completed draws, removes undone entries, re-grades existing history
-    against draws.csv, computes probabilistic calibration metrics (log-loss & Brier score),
-    and rebuilds guarded [14% - 28%] committee weights.
-    """
     completed_rows = df[df["Winning_Number"].notna()].copy()
     completed_map = {
         int(r["Session_ID"]): r
@@ -687,11 +625,6 @@ def select_majority_protected_anchors(
     model_top2_map: dict[str, list[int]],
     min_votes: int = 2,
 ) -> tuple[int, int, dict[int, int]]:
-    """
-    Selects Primary (d1) and Backup (d2) anchors using Majority-Vote Protection:
-    digits supported by >= 2 models in their top-2 anchors take priority over
-    single-model (1/5) spikes, ordered by blended anchor probability.
-    """
     vote_counts = {d: 0 for d in range(10)}
     for digits in model_top2_map.values():
         for d in set(digits[:2]):
@@ -705,6 +638,88 @@ def select_majority_protected_anchors(
     return ordered[0], ordered[1], vote_counts
 
 
+def select_consensus_pairs_with_overlap_and_wildcard(
+    p_consensus: np.ndarray,
+    model_breakdown: dict[str, dict],
+    d1: int,
+    d2: int,
+) -> list[dict]:
+    """
+    1. Applies a +12% overlap bonus for each extra model placing a pair in its own Top-3
+       (rewarding multi-model convergence like 48 on 2 Dec PM).
+    2. Selects Top 5 Anchor-Filtered pairs (containing d1 or d2).
+    3. Reserves Slot #6 for the highest-scoring Wildcard pair across all 100 numbers
+       if a non-anchor pair outranks the #6 anchor pair.
+    """
+    scored_grid = np.copy(p_consensus)
+    pair_supporters_map = {idx: [] for idx in range(100)}
+
+    for idx in range(100):
+        pair_str = f"{idx:02d}"
+        t, u = idx // 10, idx % 10
+        top3_supporters = []
+        anchor_supporters = []
+        for m, info in model_breakdown.items():
+            if pair_str in info["top_pairs"]:
+                top3_supporters.append(m)
+            elif info["anchor_digit"] in (t, u):
+                anchor_supporters.append(m)
+
+        if len(top3_supporters) >= 2:
+            scored_grid[idx] *= 1.0 + 0.12 * (len(top3_supporters) - 1)
+        pair_supporters_map[idx] = top3_supporters + anchor_supporters
+
+    scored_grid /= scored_grid.sum()
+    ranked_indices = [int(x) for x in np.argsort(scored_grid)[::-1]]
+
+    anchor_candidates = []
+    wildcard_candidates = []
+    for idx in ranked_indices:
+        t, u = idx // 10, idx % 10
+        if t in (d1, d2) or u in (d1, d2):
+            anchor_candidates.append(idx)
+        else:
+            wildcard_candidates.append(idx)
+
+    selected = []
+    for idx in anchor_candidates[:5]:
+        t, u = idx // 10, idx % 10
+        selected.append({
+            "pair": f"{idx:02d}",
+            "reverse": f"{u}{t}",
+            "prob": round(float(scored_grid[idx]), 4),
+            "tier": "CORE" if len(selected) < 3 else "EXTENDED",
+            "is_wildcard": False,
+            "contains_primary": bool(t == d1 or u == d1),
+            "supporters": pair_supporters_map[idx],
+        })
+
+    # Slot #6: Top Wildcard pair if stronger than the 6th anchor candidate, else 6th anchor pair
+    sixth_anchor = anchor_candidates[5] if len(anchor_candidates) > 5 else None
+    top_wildcard = wildcard_candidates[0] if wildcard_candidates else None
+
+    if top_wildcard is not None and (sixth_anchor is None or scored_grid[top_wildcard] > scored_grid[sixth_anchor]):
+        idx = top_wildcard
+        is_wc = True
+    else:
+        idx = sixth_anchor
+        is_wc = False
+
+    if idx is not None:
+        t, u = idx // 10, idx % 10
+        selected.append({
+            "pair": f"{idx:02d}",
+            "reverse": f"{u}{t}",
+            "prob": round(float(scored_grid[idx]), 4),
+            "tier": "EXTENDED",
+            "is_wildcard": is_wc,
+            "contains_primary": bool(t == d1 or u == d1),
+            "supporters": pair_supporters_map[idx],
+        })
+
+    return selected
+
+
 def compute_confidence_score(
     d1_votes: int,
     d2_votes: int,
@@ -713,26 +728,24 @@ def compute_confidence_score(
     model_top2_map: dict[str, list[int]],
     model_stats: dict[str, dict],
     core_top3_prob_sum: float,
-    step_idx: int,
 ) -> dict:
     """
-    0-100 Confidence Score combining 4 signals:
-      1. Committee Anchor Agreement (35 pts)
-      2. Top-2 Leaderboard Leaders Alignment (25 pts)
-      3. Core Top-3 Probability Lift vs. 3.0% Random Baseline (25 pts)
-      4. Forecast Horizon: Live Lag vs. Chained Slot (15 pts)
+    Single-Draw LIVE_LAG 0-100 Confidence Score (3 signals):
+      1. Committee Anchor Agreement (40 pts)
+      2. Top-2 Leaderboard Leaders Alignment (30 pts)
+      3. Core Top-3 Probability Lift vs. 3.0% Random Baseline (30 pts)
     """
     best_votes = max(d1_votes, d2_votes)
     if best_votes >= 5:
-        agree_pts = 35
+        agree_pts = 40
     elif best_votes == 4:
-        agree_pts = 28
+        agree_pts = 32
     elif best_votes == 3:
-        agree_pts = 20
+        agree_pts = 24
     elif best_votes == 2 and min(d1_votes, d2_votes) >= 2:
-        agree_pts = 14
+        agree_pts = 16
     else:
-        agree_pts = 6
+        agree_pts = 8
 
     ranked_leaders = sorted(
         MODEL_NAMES,
@@ -744,14 +757,13 @@ def compute_confidence_score(
         1 for m in ranked_leaders
         if any(dig in consensus_set for dig in model_top2_map.get(m, []))
     )
-    leader_pts = 25 if leader_hits == 2 else (13 if leader_hits == 1 else 0)
+    leader_pts = 30 if leader_hits == 2 else (15 if leader_hits == 1 else 0)
 
+    # Temperature-smoothed Top-3 random baseline is 3.0%; 3.2x lift (9.6%+) earns full 30 pts
     lift_ratio = core_top3_prob_sum / 0.03
-    lift_pts = int(round(min(25.0, max(0.0, (lift_ratio - 1.5) * 6.25))))
+    lift_pts = int(round(min(30.0, max(0.0, (lift_ratio - 1.2) * 15.0))))
 
-    horizon_pts = 15 if step_idx == 0 else (4 if step_idx == 1 else 0)
-
-    total_score = int(min(100, max(0, agree_pts + leader_pts + lift_pts + horizon_pts)))
+    total_score = int(min(100, max(0, agree_pts + leader_pts + lift_pts)))
 
     if total_score >= 75:
         tier = "HIGH"
@@ -771,7 +783,6 @@ def compute_confidence_score(
             "agreement_pts": agree_pts,
             "leaders_pts": leader_pts,
             "lift_pts": lift_pts,
-            "horizon_pts": horizon_pts,
             "top3_prob_sum": round(core_top3_prob_sum, 4),
             "leaders_aligned": ranked_leaders,
         },
@@ -793,7 +804,6 @@ def main():
     hist["Winning_Number"] = hist["Winning_Number"].astype(int)
     state["drought_radar"] = compute_drought_radar(hist)
 
-    # Precompute historical features once outside the open_sids chaining loop
     feat_df, tree_cols, hybrid_cols = build_features(df)
     completed_feats = feat_df[(feat_df["Session_ID"] >= 15) & (feat_df["Winning_Number"].notna())]
     train_df = completed_feats.tail(ROLLING_WINDOW)
@@ -804,165 +814,127 @@ def main():
 
     ml_models, model_status = fit_ml_models(X_train_full, X_train_hybrid, y_train_num)
 
+    # Next Immediate Draw ONLY (100% real confirmed lags, zero chained guesses)
+    next_row = df[df["Winning_Number"].isna()].iloc[0]
+    sid = int(next_row["Session_ID"])
+    row_mask = feat_df["Session_ID"] == sid
+
+    X_next_full = feat_df.loc[row_mask, tree_cols]
+    X_next_hybrid = feat_df.loc[row_mask, hybrid_cols]
     obs_hist_600 = hist.tail(ROLLING_WINDOW).copy()
-    last_obs_num = int(obs_hist_600["Winning_Number"].iloc[-1])
-    propagated_lags = [int(x) for x in obs_hist_600["Winning_Number"].iloc[::-1].tolist()[:10]]
 
-    open_rows = df[df["Winning_Number"].isna()].head(10)
-    new_upcoming = []
-    chained_pairs_so_far = []
-    tabpfn_quota_exhausted = False
+    raw_model_grids = {
+        "Bayesian_Markov": predict_bayesian_pure_transition(obs_hist_600, next_row)
+    }
 
-    for step_idx, (_, target_row) in enumerate(open_rows.iterrows()):
-        sid = int(target_row["Session_ID"])
+    for m_name, (clf_t, clf_u, clf_b) in ml_models.items():
+        X_in = X_next_hybrid if m_name == "TabPFN_3.5" else X_next_full
+        try:
+            pt = clf_t.predict_proba(X_in)[0]
+            pu = clf_u.predict_proba(X_in)[0]
+            pb = clf_b.predict_proba(X_in)[0]
+            raw_model_grids[m_name] = combine_t_u_brake(pt, pu, pb)
+        except Exception as exc:
+            print(f"[WARN] {m_name} skipped on next draw: {exc}")
+            if m_name == "TabPFN_3.5":
+                model_status["TabPFN_3.5"] = "quota_skipped"
 
-        if step_idx == 0:
-            row_mask = feat_df["Session_ID"] == sid
-            X_next_full = feat_df.loc[row_mask, tree_cols]
-            X_next_hybrid = feat_df.loc[row_mask, hybrid_cols]
-            markov_lag_num = last_obs_num
-        else:
-            X_next_full, X_next_hybrid = build_chained_row_features(
-                base_row=target_row,
-                propagated_lags=propagated_lags,
-                tree_cols=tree_cols,
-                hybrid_cols=hybrid_cols,
-                hist_df=completed_feats.tail(ROLLING_WINDOW),
-            )
-            markov_lag_num = propagated_lags[0]
+    step_weights = {m: state["model_weights"].get(m, 0.20) for m in raw_model_grids}
+    w_sum = sum(step_weights.values())
+    step_weights = {m: w / w_sum for m, w in step_weights.items()}
 
-        model_grids = {
-            "Bayesian_Markov": predict_bayesian_pure_transition(obs_hist_600, target_row, markov_lag_num)
+    # Temperature-smooth each model's grid before blending so sharp spikes don't drown consensus
+    p_consensus = np.zeros(100)
+    for m_name, raw_grid in raw_model_grids.items():
+        smooth_grid = temperature_smooth_grid(raw_grid, temperature=BLEND_TEMPERATURE)
+        p_consensus += step_weights[m_name] * smooth_grid
+    p_consensus /= p_consensus.sum()
+
+    model_breakdown = {}
+    model_top2_map = {}
+    for m_name, raw_grid in raw_model_grids.items():
+        m_anc = grid_to_anchor_probs(raw_grid)
+        m_top_digits = [int(x) for x in np.argsort(m_anc)[::-1][:2]]
+        model_top2_map[m_name] = m_top_digits
+        top_indices = np.argsort(raw_grid)[::-1][:3]
+        m_top_pairs = [f"{int(idx):02d}" for idx in top_indices]
+        m_top_pairs_prob = [
+            {"pair": f"{int(idx):02d}", "prob": round(float(raw_grid[idx]), 4)}
+            for idx in top_indices
+        ]
+        model_breakdown[m_name] = {
+            "active_in_forecast": True,
+            "anchor_digit": m_top_digits[0],
+            "backup_digit": m_top_digits[1],
+            "anchor_prob": round(float(m_anc[m_top_digits[0]]), 4),
+            "top_pairs": m_top_pairs,
+            "top_pairs_prob": m_top_pairs_prob,
+            "grid_100": [round(float(x), 4) for x in raw_grid],
         }
 
-        for m_name, (clf_t, clf_u, clf_b) in ml_models.items():
-            if m_name == "TabPFN_3.5" and tabpfn_quota_exhausted:
-                continue
-            X_in = X_next_hybrid if m_name == "TabPFN_3.5" else X_next_full
-            try:
-                pt = clf_t.predict_proba(X_in)[0]
-                pu = clf_u.predict_proba(X_in)[0]
-                pb = clf_b.predict_proba(X_in)[0]
-                model_grids[m_name] = combine_t_u_brake(pt, pu, pb)
-            except Exception as exc:
-                print(f"[WARN] {m_name} skipped at step {step_idx + 1}: {exc}")
-                if m_name == "TabPFN_3.5":
-                    tabpfn_quota_exhausted = True
-                    model_status["TabPFN_3.5"] = "quota_skipped"
+    p_anchor_consensus = grid_to_anchor_probs(p_consensus)
+    d1, d2, vote_counts = select_majority_protected_anchors(
+        p_anchor_consensus, model_top2_map, min_votes=2
+    )
+    d1_votes = vote_counts[d1]
+    d2_votes = vote_counts[d2]
 
-        step_weights = {m: state["model_weights"].get(m, 0.20) for m in model_grids}
-        w_sum = sum(step_weights.values())
-        step_weights = {m: w / w_sum for m, w in step_weights.items()}
+    consensus_pairs = select_consensus_pairs_with_overlap_and_wildcard(
+        p_consensus=p_consensus,
+        model_breakdown=model_breakdown,
+        d1=d1,
+        d2=d2,
+    )
 
-        p_consensus = np.zeros(100)
-        for m_name, grid in model_grids.items():
-            p_consensus += step_weights[m_name] * grid
-        p_consensus /= p_consensus.sum()
+    core_top3_prob_sum = sum(p["prob"] for p in consensus_pairs[:3])
+    confidence = compute_confidence_score(
+        d1_votes=d1_votes,
+        d2_votes=d2_votes,
+        d1=d1,
+        d2=d2,
+        model_top2_map=model_top2_map,
+        model_stats=state.get("model_stats", {}),
+        core_top3_prob_sum=core_top3_prob_sum,
+    )
 
-        model_breakdown = {}
-        model_top2_map = {}
-        for m_name, grid in model_grids.items():
-            m_anc = grid_to_anchor_probs(grid)
-            m_top_digits = [int(x) for x in np.argsort(m_anc)[::-1][:2]]
-            model_top2_map[m_name] = m_top_digits
-            top_indices = np.argsort(grid)[::-1][:3]
-            m_top_pairs = [f"{int(idx):02d}" for idx in top_indices]
-            m_top_pairs_prob = [
-                {"pair": f"{int(idx):02d}", "prob": round(float(grid[idx]), 4)}
-                for idx in top_indices
-            ]
-            model_breakdown[m_name] = {
-                "active_in_forecast": True,
-                "anchor_digit": m_top_digits[0],
-                "backup_digit": m_top_digits[1],
-                "anchor_prob": round(float(m_anc[m_top_digits[0]]), 4),
-                "top_pairs": m_top_pairs,
-                "top_pairs_prob": m_top_pairs_prob,
-                "grid_100": [round(float(x), 4) for x in grid],
-            }
+    raw_date = str(next_row["Date"]).strip()
+    active_slot_models = list(raw_model_grids.keys())
+    next_prediction = {
+        "session_id": sid,
+        "date": raw_date,
+        "short_date": format_short_date(raw_date),
+        "day": format_day_short(raw_date),
+        "day_full": format_day_name(raw_date),
+        "session": "PM" if int(next_row["Is_PM"]) == 1 else "AM",
+        "forecast_mode": "LIVE_LAG",
+        "active_models": active_slot_models,
+        "confidence": confidence,
+        "primary_anchor": {
+            "digit": d1,
+            "prob": round(float(p_anchor_consensus[d1]), 4),
+            "votes": f"{d1_votes}/{len(raw_model_grids)}",
+        },
+        "secondary_anchor": {
+            "digit": d2,
+            "prob": round(float(p_anchor_consensus[d2]), 4),
+            "votes": f"{d2_votes}/{len(raw_model_grids)}",
+        },
+        "intersection_pairs": [f"{d1}{d2}", f"{d2}{d1}"],
+        "top_pairs": consensus_pairs,
+        "consensus_grid_100": [round(float(x), 4) for x in p_consensus],
+        "models": model_breakdown,
+    }
 
-        p_anchor_consensus = grid_to_anchor_probs(p_consensus)
-        d1, d2, vote_counts = select_majority_protected_anchors(
-            p_anchor_consensus, model_top2_map, min_votes=2
-        )
-        d1_votes = vote_counts[d1]
-        d2_votes = vote_counts[d2]
-
-        anchor_filtered_pairs = []
-        for idx in np.argsort(p_consensus)[::-1]:
-            t, u = idx // 10, idx % 10
-            if t in (d1, d2) or u in (d1, d2):
-                supporters = [
-                    m for m, info in model_breakdown.items()
-                    if f"{idx:02d}" in info["top_pairs"] or info["anchor_digit"] in (t, u)
-                ]
-                rank_num = len(anchor_filtered_pairs) + 1
-                anchor_filtered_pairs.append({
-                    "pair": f"{idx:02d}",
-                    "reverse": f"{u}{t}",
-                    "prob": round(float(p_consensus[idx]), 4),
-                    "tier": "CORE" if rank_num <= 3 else "EXTENDED",
-                    "contains_primary": bool(t == d1 or u == d1),
-                    "supporters": supporters,
-                })
-            if len(anchor_filtered_pairs) >= 6:
-                break
-
-        core_top3_prob_sum = sum(p["prob"] for p in anchor_filtered_pairs[:3])
-        confidence = compute_confidence_score(
-            d1_votes=d1_votes,
-            d2_votes=d2_votes,
-            d1=d1,
-            d2=d2,
-            model_top2_map=model_top2_map,
-            model_stats=state.get("model_stats", {}),
-            core_top3_prob_sum=core_top3_prob_sum,
-            step_idx=step_idx,
-        )
-
-        top1_pair_str = anchor_filtered_pairs[0]["pair"]
-        propagated_lags = [int(top1_pair_str)] + propagated_lags[:-1]
-
-        raw_date = str(target_row["Date"]).strip()
-        active_slot_models = list(model_grids.keys())
-        new_upcoming.append({
-            "session_id": sid,
-            "date": raw_date,
-            "short_date": format_short_date(raw_date),
-            "day": format_day_short(raw_date),
-            "day_full": format_day_name(raw_date),
-            "session": "PM" if int(target_row["Is_PM"]) == 1 else "AM",
-            "forecast_mode": "LIVE_LAG" if step_idx == 0 else "CHAINED",
-            "active_models": active_slot_models,
-            "chained_from": list(chained_pairs_so_far[-2:]),
-            "confidence": confidence,
-            "primary_anchor": {
-                "digit": d1,
-                "prob": round(float(p_anchor_consensus[d1]), 4),
-                "votes": f"{d1_votes}/{len(model_grids)}",
-            },
-            "secondary_anchor": {
-                "digit": d2,
-                "prob": round(float(p_anchor_consensus[d2]), 4),
-                "votes": f"{d2_votes}/{len(model_grids)}",
-            },
-            "intersection_pairs": [f"{d1}{d2}", f"{d2}{d1}"],
-            "top_pairs": anchor_filtered_pairs,
-            "consensus_grid_100": [round(float(x), 4) for x in p_consensus],
-            "models": model_breakdown,
-        })
-        chained_pairs_so_far.append(top1_pair_str)
-
-    state["active_models"] = list(model_grids.keys()) if new_upcoming else list(ml_models.keys()) + ["Bayesian_Markov"]
+    state["active_models"] = active_slot_models
     state["model_status"] = model_status
-    state["upcoming"] = new_upcoming
+    state["upcoming"] = [next_prediction]
     state["updated_at_iso"] = now_mmt.isoformat()
     state["updated_at"] = f"{now_mmt.day} {now_mmt.strftime('%b')} • {now_mmt.strftime('%I:%M %p').lstrip('0')} MMT"
     state.pop("latest_session_id", None)
 
     with open(PRED_PATH, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
-    print("[OK] SAI 2D pipeline upgraded: decoupled chaining, causal imputation, log-loss/Brier, active model status.")
+    print(f"[OK] SAI 2D single-slot LIVE_LAG prediction generated for {raw_date} ({next_prediction['session']}).")
 
 
 if __name__ == "__main__":
