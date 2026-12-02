@@ -12,6 +12,8 @@
   --emerald-soft: rgba(16, 185, 129, 0.16);
   --gold: #f59e0b;
   --gold-soft: rgba(245, 158, 11, 0.16);
+  --purple: #8b5cf6;
+  --purple-soft: rgba(139, 92, 246, 0.16);
   --red: #ef4444;
   --red-soft: rgba(239, 68, 68, 0.15);
 }
@@ -335,17 +337,13 @@ body {
   gap: 10px;
 }
 
-/* Upcoming Prediction Cards */
+/* Next Immediate Draw Prediction Card */
 .pred-card {
   background: var(--card);
-  border: 1px solid var(--border);
+  border: 1px solid var(--blue);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
   border-radius: 14px;
   padding: 12px;
-}
-
-.pred-card.live-slot {
-  border-color: var(--blue);
-  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
 }
 
 .pred-card-head {
@@ -381,12 +379,6 @@ body {
   background: var(--blue-soft);
   color: #60a5fa;
   border: 1px solid rgba(59, 130, 246, 0.35);
-}
-
-.badge-chained {
-  background: var(--card-inner);
-  color: var(--muted);
-  border: 1px solid var(--border);
 }
 
 .badge-session {
@@ -462,7 +454,7 @@ body {
   color: var(--muted);
 }
 
-/* Core Top-3 vs Extended 4-6 Tier Split */
+/* Core Top-3 vs Extended 4-6 Tier Split + Wildcard */
 .tier-block {
   margin-bottom: 8px;
 }
@@ -500,7 +492,7 @@ body {
   background: var(--card-inner);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 6px 8px;
+  padding: 6px 6px;
   text-align: center;
   font-size: 13px;
   font-weight: 800;
@@ -511,11 +503,25 @@ body {
   background: rgba(59, 130, 246, 0.1);
 }
 
+.pair-pill.wildcard {
+  border-color: rgba(139, 92, 246, 0.55);
+  background: var(--purple-soft);
+}
+
 .pair-pill span {
   font-size: 10px;
   font-weight: 600;
   color: var(--muted);
   margin-left: 3px;
+}
+
+.wc-tag {
+  display: block;
+  font-size: 8px;
+  font-weight: 800;
+  color: #c4b5fd;
+  letter-spacing: 0.04em;
+  margin-top: 1px;
 }
 
 /* 5-Model Breakdown Rows */
@@ -635,7 +641,6 @@ body {
   cursor: not-allowed;
 }
 
-/* Distinct Sub-Filter Bar inside Win Log */
 .filter-bar {
   display: flex;
   align-items: center;
@@ -933,7 +938,7 @@ body {
 }
 
 .weight-pill {
-  background: rgba(139, 92, 246, 0.18);
+  background: var(--purple-soft);
   color: #c4b5fd;
   border: 1px solid rgba(139, 92, 246, 0.4);
   font-size: 11px;
