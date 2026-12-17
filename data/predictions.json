@@ -1,6 +1,6 @@
 {
   "app_name": "SAI 2D",
-  "updated_at": "17 Dec \u2022 2:23 PM MMT",
+  "updated_at": "17 Dec \u2022 2:25 PM MMT",
   "model_weights": {
     "TabPFN_3.5": 0.14,
     "LightGBM": 0.2353,
@@ -23668,7 +23668,7 @@
       "hit_secondary_anchor": false
     }
   ],
-  "updated_at_iso": "2026-12-17T14:23:01.961555+06:30",
+  "updated_at_iso": "2026-12-17T14:25:32.828874+06:30",
   "thai_holidays": {
     "1/1/2023": "New Year's Day",
     "1/14/2023": "National Children's Day",
