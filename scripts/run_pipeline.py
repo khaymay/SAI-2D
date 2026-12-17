@@ -35,6 +35,8 @@ def get_thai_holiday_map(years: list[int]) -> dict[str, str]:
     for dt_obj, name in th_holidays.items():
         key = f"{dt_obj.month}/{dt_obj.day}/{dt_obj.year}"
         out[key] = str(name)
+        # One-off special official holiday
+    out["12/16/2026"] = "Royal Cremation Ceremony of Queen Sirikit"
     return out
 
 
