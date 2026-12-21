@@ -1042,71 +1042,8 @@ body {
   gap: 8px;
 }
 /* =========================================================
-   Multi-Model Repeat Highlight System (5x -> 2x)
-   Applied to both Next Pick & Win Log cards
+   Clean Multi-Model Repeat Highlight System (5x -> 2x)
    ========================================================= */
-.hit-pill,
-.hit-anchor {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-variant-numeric: tabular-nums;
-  transition: all 0.15s ease;
-}
-
-.hit-count {
-  font-size: 9px;
-  font-weight: 800;
-  opacity: 0.9;
-  letter-spacing: 0.01em;
-}
-
-/* 5/5 Models — Gold / Amber */
-.hit-5 {
-  background: rgba(245, 158, 11, 0.22) !important;
-  border: 1px solid rgba(245, 158, 11, 0.85) !important;
-  color: #fde68a !important;
-  font-weight: 900 !important;
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.28);
-}
-
-/* 4/5 Models — Emerald Green */
-.hit-4 {
-  background: rgba(16, 185, 129, 0.22) !important;
-  border: 1px solid rgba(16, 185, 129, 0.80) !important;
-  color: #6ee7b7 !important;
-  font-weight: 800 !important;
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.22);
-}
-
-/* 3/5 Models — Cyan / Sky */
-.hit-3 {
-  background: rgba(6, 182, 212, 0.18) !important;
-  border: 1px solid rgba(6, 182, 212, 0.72) !important;
-  color: #67e8f9 !important;
-  font-weight: 800 !important;
-}
-
-/* 2/5 Models — Violet / Indigo */
-.hit-2 {
-  background: rgba(139, 92, 246, 0.16) !important;
-  border: 1px solid rgba(139, 92, 246, 0.55) !important;
-  color: #ddd6fe !important;
-  font-weight: 700 !important;
-}
-
-/* Keep probability text readable inside highlighted pair pills */
-.pair-pill.hit-5 span,
-.pair-pill.hit-4 span,
-.pair-pill.hit-3 span,
-.pair-pill.hit-2 span {
-  color: inherit;
-  opacity: 0.88;
-}
-
-/* Legend strip at top of Next Pick / Win Log */
 .repeat-legend {
   display: flex;
   align-items: center;
@@ -1122,23 +1059,117 @@ body {
   border-radius: 5px;
   font-size: 10px;
   font-weight: 700;
+  line-height: 1.2;
 }
 
-/* Win Log inline spacing */
+.hit-anchor,
+.hit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.hit-count {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  opacity: 0.95;
+}
+
+.anchor-repeat-tag {
+  font-size: 12px;
+  font-weight: 800;
+  opacity: 0.85;
+  vertical-align: middle;
+}
+
+/* 5/5 Models — Gold / Amber (pop) */
+.hit-5 {
+  background: rgba(245, 158, 11, 0.2) !important;
+  border: 1px solid rgba(245, 158, 11, 0.8) !important;
+  color: #fde68a !important;
+  font-weight: 800 !important;
+}
+
+/* 4/5 Models — Emerald Green (pop) */
+.hit-4 {
+  background: rgba(16, 185, 129, 0.18) !important;
+  border: 1px solid rgba(16, 185, 129, 0.72) !important;
+  color: #6ee7b7 !important;
+  font-weight: 800 !important;
+}
+
+/* 3/5 Models — Cyan / Sky (clean highlight) */
+.hit-3 {
+  background: rgba(6, 182, 212, 0.14) !important;
+  border: 1px solid rgba(6, 182, 212, 0.55) !important;
+  color: #a5f3fc !important;
+  font-weight: 700 !important;
+}
+
+/* 2/5 Models — Violet / Indigo (subtle tint) */
+.hit-2 {
+  background: rgba(139, 92, 246, 0.12) !important;
+  border: 1px solid rgba(139, 92, 246, 0.42) !important;
+  color: #ddd6fe !important;
+  font-weight: 700 !important;
+}
+
+.pair-pill.hit-5 span,
+.pair-pill.hit-4 span,
+.pair-pill.hit-3 span,
+.pair-pill.hit-2 span {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.wl-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .wl-pairs-line {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 3px;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
 }
 
-.model-detail-flex {
+.model-meta-row {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.model-anchors-inline,
+.model-pairs-inline {
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  color: var(--muted);
-  margin-top: 3px;
-  font-size: 11px;
+}
+
+.model-pairs-inline {
+  margin-top: 4px;
+}
+
+.sep-dot {
+  color: #64748b;
+  font-weight: 700;
 }
