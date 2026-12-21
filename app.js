@@ -18,6 +18,69 @@ let topWeekOffset = 0;
 let winlogWeekIdx = 0;
 let winlogOutcomeFilter = "ALL";
 
+/* Multi-model repeat counter for Anchor Digits & Pairs (5x -> 2x) */
+function computeRepeatCounts(modelsObj) {
+  const anchorCounts = {};
+  const pairCounts = {};
+
+  Object.values(modelsObj || {}).forEach((mVal) => {
+    const uniqueAnchors = new Set(
+      [mVal.anchor_digit, mVal.backup_digit]
+        .filter((d) => d !== undefined && d !== null && d !== "")
+        .map((d) => String(d))
+    );
+    uniqueAnchors.forEach((d) => {
+      anchorCounts[d] = (anchorCounts[d] || 0) + 1;
+    });
+
+    const uniquePairs = new Set(
+      (mVal.top_pairs || []).slice(0, 3).map((p) => String(p).padStart(2, "0"))
+    );
+    uniquePairs.forEach((p) => {
+      pairCounts[p] = (pairCounts[p] || 0) + 1;
+    });
+  });
+
+  return { anchorCounts, pairCounts };
+}
+
+function getHitClass(count) {
+  if (count >= 5) return "hit-5";
+  if (count === 4) return "hit-4";
+  if (count === 3) return "hit-3";
+  if (count === 2) return "hit-2";
+  return "";
+}
+
+function formatRepeatLegend() {
+  return `
+    <div class="repeat-legend">
+      <span>Repeat:</span>
+      <span class="legend-chip hit-5">5×</span>
+      <span class="legend-chip hit-4">4×</span>
+      <span class="legend-chip hit-3">3×</span>
+      <span class="legend-chip hit-2">2×</span>
+    </div>
+  `;
+}
+
+function formatAnchorSpan(digit, anchorCounts) {
+  const key = String(digit);
+  const cnt = anchorCounts[key] || 0;
+  const cls = getHitClass(cnt);
+  if (!cls) return `<strong>${key}</strong>`;
+  return `<span class="hit-anchor ${cls}">${key}<span class="hit-count">${cnt}×</span></span>`;
+}
+
+function formatPairSpan(pairStr, probText, pairCounts) {
+  const key = String(pairStr).padStart(2, "0");
+  const cnt = pairCounts[key] || 0;
+  const cls = getHitClass(cnt);
+  const pHtml = probText ? ` <small>(${probText})</small>` : "";
+  if (!cls) return `<span>${key}${pHtml}</span>`;
+  return `<span class="hit-pill ${cls}">${key}${pHtml}<span class="hit-count">${cnt}×</span></span>`;
+}
+
 function getPat() {
   return localStorage.getItem("sai2d_gh_pat") || "";
 }
@@ -159,7 +222,7 @@ function renderDroughtRadar() {
   }
 }
 
-/* 3. Single-Slot Next Immediate Draw Card (LIVE_LAG Only) */
+/* 3. Single-Slot Next Immediate Draw Card (LIVE_LAG Only + Repeat Highlights) */
 function renderUpcoming() {
   const container = document.getElementById("upcomingContainer");
   container.innerHTML = "";
@@ -170,28 +233,41 @@ function renderUpcoming() {
     const corePairs = (slot.top_pairs || []).slice(0, 3);
     const extPairs = (slot.top_pairs || []).slice(3, 6);
     const activeCount = (slot.active_models || Object.keys(slot.models || {})).length;
+    const { anchorCounts, pairCounts } = computeRepeatCounts(slot.models);
+
+    const pAncCnt = anchorCounts[String(slot.primary_anchor.digit)] || 0;
+    const sAncCnt = anchorCounts[String(slot.secondary_anchor.digit)] || 0;
+    const pAncCls = getHitClass(pAncCnt);
+    const sAncCls = getHitClass(sAncCnt);
 
     const renderPairPills = (list, isCore) =>
       list
         .map((p) => {
-          const cls = p.is_wildcard ? "wildcard" : isCore ? "core" : "";
+          const pCnt = pairCounts[String(p.pair).padStart(2, "0")] || 0;
+          const hitCls = getHitClass(pCnt);
+          const cls = p.is_wildcard ? `wildcard ${hitCls}` : isCore ? `core ${hitCls}` : hitCls;
           const wcBadge = p.is_wildcard ? `<span class="wc-tag">WILDCARD</span>` : "";
-          return `<div class="pair-pill ${cls}">${p.pair}<span>(${(p.prob * 100).toFixed(2)}%)</span>${wcBadge}</div>`;
+          const cntBadge = pCnt >= 2 ? `<span class="hit-count"> • ${pCnt}×</span>` : "";
+          return `<div class="pair-pill ${cls}">${p.pair}<span>(${(p.prob * 100).toFixed(2)}%)</span>${cntBadge}${wcBadge}</div>`;
         })
         .join("");
 
     const modelRowsHtml = Object.entries(slot.models || {})
       .map(([mKey, mVal]) => {
-        const pairsText = (mVal.top_pairs_prob || [])
-          .map((tp) => `${tp.pair} (${(tp.prob * 100).toFixed(1)}%)`)
-          .join(", ") || (mVal.top_pairs || []).join(", ");
+        const pairsHtml =
+          (mVal.top_pairs_prob || [])
+            .map((tp) => formatPairSpan(tp.pair, `${(tp.prob * 100).toFixed(1)}%`, pairCounts))
+            .join(" ") || (mVal.top_pairs || []).map((p) => formatPairSpan(p, "", pairCounts)).join(" ");
+
         return `
           <div class="model-row">
             <div class="model-row-top">
               <span class="model-name">${MODEL_LABELS[mKey] || mKey}</span>
-              <span class="model-detail">Anchor: <strong>${mVal.anchor_digit}</strong> / ${mVal.backup_digit}</span>
+              <span class="model-detail-flex" style="margin-top:0;">
+                Anchor: ${formatAnchorSpan(mVal.anchor_digit, anchorCounts)} / ${formatAnchorSpan(mVal.backup_digit, anchorCounts)}
+              </span>
             </div>
-            <div class="model-detail">Top Pairs: ${pairsText}</div>
+            <div class="model-detail-flex">Top Pairs: ${pairsHtml}</div>
           </div>
         `;
       })
@@ -211,15 +287,17 @@ function renderUpcoming() {
         </div>
       </div>
 
+      ${formatRepeatLegend()}
+
       <div class="anchors-row">
-        <div class="anchor-box primary">
+        <div class="anchor-box primary ${pAncCls}">
           <div class="anchor-label">Primary Anchor</div>
-          <div class="anchor-digit">${slot.primary_anchor.digit}</div>
+          <div class="anchor-digit">${slot.primary_anchor.digit} ${pAncCnt >= 2 ? `<span class="hit-count">(${pAncCnt}×)</span>` : ""}</div>
           <div class="anchor-meta">${(slot.primary_anchor.prob * 100).toFixed(1)}% • ${slot.primary_anchor.votes} Models</div>
         </div>
-        <div class="anchor-box">
+        <div class="anchor-box ${sAncCls}">
           <div class="anchor-label">Backup Anchor</div>
-          <div class="anchor-digit">${slot.secondary_anchor.digit}</div>
+          <div class="anchor-digit">${slot.secondary_anchor.digit} ${sAncCnt >= 2 ? `<span class="hit-count">(${sAncCnt}×)</span>` : ""}</div>
           <div class="anchor-meta">${(slot.secondary_anchor.prob * 100).toFixed(1)}% • ${slot.secondary_anchor.votes} Models</div>
         </div>
       </div>
@@ -273,7 +351,7 @@ function renderHistory() {
 
     const months = [
       "January", "February", "March", "April", "May", "June",
-      "July", "August", "September", "October", "November", "December"
+      "July", "August", "September", "October", "November", "December",
     ];
     months.forEach((m, idx) => {
       const opt = document.createElement("option");
@@ -377,7 +455,12 @@ function renderHistory() {
   if (monthHolidays.length) {
     html += `
       <div class="cal-holiday-legend">
-        ${monthHolidays.map((h) => `<span class="cal-hol-tag">${h.day} ${monthSel.options[monthSel.selectedIndex].text.slice(0, 3)}: ${h.name}</span>`).join("")}
+        ${monthHolidays
+          .map(
+            (h) =>
+              `<span class="cal-hol-tag">${h.day} ${monthSel.options[monthSel.selectedIndex].text.slice(0, 3)}: ${h.name}</span>`
+          )
+          .join("")}
       </div>
     `;
   }
@@ -385,7 +468,7 @@ function renderHistory() {
   document.getElementById("historyList").innerHTML = html;
 }
 
-/* 5. Win Log Tab */
+/* 5. Win Log Tab (With Repeat Highlights on Both Consensus & Model Rows) */
 function groupHistoryByWeek(historyList) {
   const map = new Map();
   historyList.forEach((item) => {
@@ -468,9 +551,7 @@ function renderWinLog() {
     .join("");
 
   const visibleItems =
-    winlogOutcomeFilter === "ALL"
-      ? wItems
-      : wItems.filter((x) => x.outcome === winlogOutcomeFilter);
+    winlogOutcomeFilter === "ALL" ? wItems : wItems.filter((x) => x.outcome === winlogOutcomeFilter);
 
   const badgeTextMap = {
     EXACT: "★ GOLD: EXACT",
@@ -479,50 +560,65 @@ function renderWinLog() {
     MISS: "MISS",
   };
 
-  document.getElementById("winlogCards").innerHTML = visibleItems
-    .map((item) => {
-      const pairsStr = (item.top_pairs || [])
-        .map((p) => (p.is_wildcard ? `${p.pair} (WC)` : p.pair))
-        .join(", ");
-      const lookup = item.actual_prob_lookup || {};
-      const lookupParts = Object.entries(lookup).map(([k, v]) => {
-        const name = k === "Consensus" ? "Consensus" : MODEL_LABELS[k] || k;
-        return `${name}: <strong>${(v.prob * 100).toFixed(2)}%</strong> (#${v.rank})`;
-      });
+  document.getElementById("winlogCards").innerHTML =
+    formatRepeatLegend() +
+    visibleItems
+      .map((item) => {
+        const { anchorCounts, pairCounts } = computeRepeatCounts(item.models);
+        const consensusPairsHtml = (item.top_pairs || [])
+          .map((p) => {
+            const label = p.is_wildcard ? "WC" : "";
+            return formatPairSpan(p.pair, label, pairCounts);
+          })
+          .join(" ");
 
-      const modelsHtml = Object.entries(item.models || {})
-        .map(([mKey, mVal]) => {
-          const pts = mVal.earned_pts ?? 0;
-          const pairsTxt = (mVal.top_pairs_prob || [])
-            .map((tp) => `${tp.pair} (${(tp.prob * 100).toFixed(1)}%)`)
-            .join(", ") || (mVal.top_pairs || []).join(", ");
-          return `
-            <div class="model-row">
-              <div class="model-row-top">
-                <span class="model-name">${MODEL_LABELS[mKey] || mKey}</span>
-                <span class="pts-badge ${pts === 0 ? "zero" : ""}">${pts > 0 ? `+${pts.toFixed(1)} pts` : "0.0 pts"}</span>
+        const lookup = item.actual_prob_lookup || {};
+        const lookupParts = Object.entries(lookup).map(([k, v]) => {
+          const name = k === "Consensus" ? "Consensus" : MODEL_LABELS[k] || k;
+          return `${name}: <strong>${(v.prob * 100).toFixed(2)}%</strong> (#${v.rank})`;
+        });
+
+        const modelsHtml = Object.entries(item.models || {})
+          .map(([mKey, mVal]) => {
+            const pts = mVal.earned_pts ?? 0;
+            const pairsHtml =
+              (mVal.top_pairs_prob || [])
+                .map((tp) => formatPairSpan(tp.pair, `${(tp.prob * 100).toFixed(1)}%`, pairCounts))
+                .join(" ") || (mVal.top_pairs || []).map((p) => formatPairSpan(p, "", pairCounts)).join(" ");
+
+            return `
+              <div class="model-row">
+                <div class="model-row-top">
+                  <span class="model-name">${MODEL_LABELS[mKey] || mKey}</span>
+                  <span class="pts-badge ${pts === 0 ? "zero" : ""}">${pts > 0 ? `+${pts.toFixed(1)} pts` : "0.0 pts"}</span>
+                </div>
+                <div class="model-detail-flex">
+                  Anchors: ${formatAnchorSpan(mVal.anchor_digit, anchorCounts)} / ${formatAnchorSpan(mVal.backup_digit, anchorCounts)}
+                  • Pairs: ${pairsHtml}
+                </div>
               </div>
-              <div class="model-detail">Anchors: ${mVal.anchor_digit} / ${mVal.backup_digit} • Pairs: ${pairsTxt}</div>
-            </div>
-          `;
-        })
-        .join("");
+            `;
+          })
+          .join("");
 
-      return `
-        <article class="winlog-card outcome-${item.outcome}">
-          <div class="pred-date-title">${item.short_date} (${item.day_full}) • ${item.session} — Actual: ${item.actual}</div>
-          <div class="model-detail">Consensus Anchors: ${item.primary_anchor.digit} & ${item.secondary_anchor.digit} • Pairs: ${pairsStr}</div>
-          <div class="outcome-pill ${item.outcome}">${badgeTextMap[item.outcome] || item.outcome}</div>
-          ${
-            lookupParts.length
-              ? `<div class="actual-lookup-box">Actual <strong>${item.actual}</strong> Model Probabilities: ${lookupParts.join(" • ")}</div>`
-              : ""
-          }
-          <div class="model-rows">${modelsHtml}</div>
-        </article>
-      `;
-    })
-    .join("");
+        return `
+          <article class="winlog-card outcome-${item.outcome}">
+            <div class="pred-date-title">${item.short_date} (${item.day_full}) • ${item.session} — Actual: ${item.actual}</div>
+            <div class="wl-pairs-line model-detail">
+              Consensus Anchors: ${formatAnchorSpan(item.primary_anchor.digit, anchorCounts)} & ${formatAnchorSpan(item.secondary_anchor.digit, anchorCounts)}
+              • Pairs: ${consensusPairsHtml}
+            </div>
+            <div class="outcome-pill ${item.outcome}">${badgeTextMap[item.outcome] || item.outcome}</div>
+            ${
+              lookupParts.length
+                ? `<div class="actual-lookup-box">Actual <strong>${item.actual}</strong> Model Probabilities: ${lookupParts.join(" • ")}</div>`
+                : ""
+            }
+            <div class="model-rows">${modelsHtml}</div>
+          </article>
+        `;
+      })
+      .join("");
 }
 
 /* 6. 5-Model Committee Weights Tab */
@@ -631,19 +727,27 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let touchStartX = 0;
   const stripCard = document.getElementById("weekStripCard");
-  stripCard.addEventListener("touchstart", (e) => {
-    touchStartX = e.changedTouches[0].screenX;
-  }, { passive: true });
-  stripCard.addEventListener("touchend", (e) => {
-    const dx = e.changedTouches[0].screenX - touchStartX;
-    if (dx > 45 && topWeekOffset === 0) {
-      topWeekOffset = 1;
-      renderWeekStrip();
-    } else if (dx < -45 && topWeekOffset === 1) {
-      topWeekOffset = 0;
-      renderWeekStrip();
-    }
-  }, { passive: true });
+  stripCard.addEventListener(
+    "touchstart",
+    (e) => {
+      touchStartX = e.changedTouches[0].screenX;
+    },
+    { passive: true }
+  );
+  stripCard.addEventListener(
+    "touchend",
+    (e) => {
+      const dx = e.changedTouches[0].screenX - touchStartX;
+      if (dx > 45 && topWeekOffset === 0) {
+        topWeekOffset = 1;
+        renderWeekStrip();
+      } else if (dx < -45 && topWeekOffset === 1) {
+        topWeekOffset = 0;
+        renderWeekStrip();
+      }
+    },
+    { passive: true }
+  );
 
   document.getElementById("droughtTabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".drought-tab");
