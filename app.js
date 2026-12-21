@@ -4,7 +4,7 @@ const BRANCH = "main";
 const WORKFLOW_FILE = "update.yml";
 
 const MODEL_LABELS = {
-  TabPFN_3.5: "TabPFN 3.5",
+ "TabPFN_3.5": "TabPFN 3.5",
   LightGBM: "LightGBM",
   CatBoost: "CatBoost",
   L2_Logistic: "L2 Logistic",
