@@ -4,11 +4,11 @@ const BRANCH = "main";
 const WORKFLOW_FILE = "update.yml";
 
 const MODEL_LABELS = {
-  "TabPFN_3.5": "TabPFN 3.5",
-  "LightGBM": "LightGBM",
-  "CatBoost": "CatBoost",
-  "L2_Logistic": "L2 Logistic",
-  "Bayesian_Markov": "Bayesian Markov",
+  TabPFN_3.5: "TabPFN 3.5",
+  LightGBM: "LightGBM",
+  CatBoost: "CatBoost",
+  L2_Logistic: "L2 Logistic",
+  Bayesian_Markov: "Bayesian Markov",
 };
 
 let drawsData = [];
@@ -18,7 +18,6 @@ let topWeekOffset = 0;
 let winlogWeekIdx = 0;
 let winlogOutcomeFilter = "ALL";
 
-/* Multi-model repeat counter for Anchor Digits & Pairs (5x -> 2x) */
 function computeRepeatCounts(modelsObj) {
   const anchorCounts = {};
   const pairCounts = {};
@@ -122,19 +121,30 @@ function toCSV(rows) {
   rows.forEach((r) => {
     lines.push(headers.map((h) => (r[h] === undefined || r[h] === null ? "" : r[h])).join(","));
   });
-  return lines.join("\n") + "\n";
+  return `${lines.join("\n")}\n`;
 }
 
 async function fetchData() {
-  const ts = Date.now();
-  const [csvRes, jsonRes] = await Promise.all([
-    fetch(`data/draws.csv?v=${ts}`),
-    fetch(`data/predictions.json?v=${ts}`),
-  ]);
-  const csvText = await csvRes.text();
-  drawsData = parseCSV(csvText);
-  predData = await jsonRes.json();
-  renderAll();
+  const pill = document.getElementById("lastUpdatedPill");
+  try {
+    const ts = Date.now();
+    const [csvRes, jsonRes] = await Promise.all([
+      fetch(`data/draws.csv?v=${ts}`),
+      fetch(`data/predictions.json?v=${ts}`),
+    ]);
+    if (!csvRes.ok || !jsonRes.ok) {
+      throw new Error(`HTTP ${csvRes.status} / ${jsonRes.status}`);
+    }
+    const [csvText, jsonText] = await Promise.all([csvRes.text(), jsonRes.text()]);
+    drawsData = parseCSV(csvText);
+    predData = JSON.parse(jsonText);
+    renderAll();
+  } catch (err) {
+    console.error("SAI 2D sync error:", err);
+    if (pill) pill.textContent = "Sync Error";
+    const statusEl = document.getElementById("loggerStatus");
+    if (statusEl) statusEl.textContent = `Sync failed: ${err.message}`;
+  }
 }
 
 function renderAll() {
@@ -149,7 +159,6 @@ function renderAll() {
   populateLoggerSlots();
 }
 
-/* 1. Slideable This Week / Last Week Winning Numbers Strip */
 function renderWeekStrip() {
   const completed = drawsData.filter((r) => r.Winning_Number !== "");
   const referenceRow = completed.length ? completed[completed.length - 1] : drawsData[0];
@@ -207,7 +216,6 @@ function renderWeekStrip() {
   }
 }
 
-/* 2. Drought Radar */
 function renderDroughtRadar() {
   const radar = (predData.drought_radar || {})[droughtMode] || {};
   const grid = document.getElementById("droughtGrid");
@@ -331,7 +339,6 @@ function renderUpcoming() {
   });
 }
 
-/* 4. Monthly Calendar History Tab (Days 1–31, Split AM/PM, Holidays Marked) */
 function renderHistory() {
   const completed = drawsData.filter((r) => r.Winning_Number !== "");
   const latestRow = completed.length ? completed[completed.length - 1] : drawsData[0];
@@ -405,46 +412,21 @@ function renderHistory() {
     const holName = holidaysMap[mdy];
     const slots = dayDrawMap[day] || {};
 
-    if (holName) {
-      monthHolidays.push({ day, name: holName });
-    }
+    if (holName) monthHolidays.push({ day, name: holName });
 
     if (isWeekend) {
-      html += `
-        <div class="cal-cell weekend">
-          <div class="cal-day-num">${day}</div>
-          <div class="cal-wknd-lbl">Closed</div>
-        </div>
-      `;
+      html += `<div class="cal-cell weekend"><div class="cal-day-num">${day}</div><div class="cal-wknd-lbl">Closed</div></div>`;
     } else if (holName) {
-      html += `
-        <div class="cal-cell holiday-day" title="${holName}">
-          <div class="cal-day-num">${day}</div>
-          <div class="cal-hol-badge">HOL</div>
-        </div>
-      `;
+      html += `<div class="cal-cell holiday-day" title="${holName}"><div class="cal-day-num">${day}</div><div class="cal-hol-badge">HOL</div></div>`;
     } else {
-      const amVal =
-        slots.AM !== undefined && slots.AM !== ""
-          ? String(parseInt(slots.AM, 10)).padStart(2, "0")
-          : "--";
-      const pmVal =
-        slots.PM !== undefined && slots.PM !== ""
-          ? String(parseInt(slots.PM, 10)).padStart(2, "0")
-          : "--";
-
+      const amVal = slots.AM !== undefined && slots.AM !== "" ? String(parseInt(slots.AM, 10)).padStart(2, "0") : "--";
+      const pmVal = slots.PM !== undefined && slots.PM !== "" ? String(parseInt(slots.PM, 10)).padStart(2, "0") : "--";
       html += `
         <div class="cal-cell">
           <div class="cal-day-num">${day}</div>
           <div class="cal-split">
-            <div class="cal-slot">
-              <span class="cal-slot-lbl">AM</span>
-              <span class="cal-slot-val ${amVal === "--" ? "open" : ""}">${amVal}</span>
-            </div>
-            <div class="cal-slot">
-              <span class="cal-slot-lbl">PM</span>
-              <span class="cal-slot-val ${pmVal === "--" ? "open" : ""}">${pmVal}</span>
-            </div>
+            <div class="cal-slot"><span class="cal-slot-lbl">AM</span><span class="cal-slot-val ${amVal === "--" ? "open" : ""}">${amVal}</span></div>
+            <div class="cal-slot"><span class="cal-slot-lbl">PM</span><span class="cal-slot-val ${pmVal === "--" ? "open" : ""}">${pmVal}</span></div>
           </div>
         </div>
       `;
@@ -457,10 +439,7 @@ function renderHistory() {
     html += `
       <div class="cal-holiday-legend">
         ${monthHolidays
-          .map(
-            (h) =>
-              `<span class="cal-hol-tag">${h.day} ${monthSel.options[monthSel.selectedIndex].text.slice(0, 3)}: ${h.name}</span>`
-          )
+          .map((h) => `<span class="cal-hol-tag">${h.day} ${monthSel.options[monthSel.selectedIndex].text.slice(0, 3)}: ${h.name}</span>`)
           .join("")}
       </div>
     `;
@@ -469,7 +448,6 @@ function renderHistory() {
   document.getElementById("historyList").innerHTML = html;
 }
 
-/* 5. Win Log Tab (With Repeat Highlights on Both Consensus & Model Rows) */
 function groupHistoryByWeek(historyList) {
   const map = new Map();
   historyList.forEach((item) => {
@@ -567,10 +545,7 @@ function renderWinLog() {
       .map((item) => {
         const { anchorCounts, pairCounts } = computeRepeatCounts(item.models);
         const consensusPairsHtml = (item.top_pairs || [])
-          .map((p) => {
-            const label = p.is_wildcard ? "WC" : "";
-            return formatPairSpan(p.pair, label, pairCounts);
-          })
+          .map((p) => formatPairSpan(p.pair, p.is_wildcard ? "WC" : "", pairCounts))
           .join("");
 
         const lookup = item.actual_prob_lookup || {};
@@ -626,78 +601,6 @@ function renderWinLog() {
       .join("");
 }
 
-  const visibleItems =
-    winlogOutcomeFilter === "ALL" ? wItems : wItems.filter((x) => x.outcome === winlogOutcomeFilter);
-
-  const badgeTextMap = {
-    EXACT: "★ GOLD: EXACT",
-    REVERSE: "◆ EMERALD: REVERSE (R)",
-    ANCHOR_HIT: "● BLUE: ANCHOR",
-    MISS: "MISS",
-  };
-
-  document.getElementById("winlogCards").innerHTML =
-    formatRepeatLegend() +
-    visibleItems
-      .map((item) => {
-        const { anchorCounts, pairCounts } = computeRepeatCounts(item.models);
-        const consensusPairsHtml = (item.top_pairs || [])
-          .map((p) => {
-            const label = p.is_wildcard ? "WC" : "";
-            return formatPairSpan(p.pair, label, pairCounts);
-          })
-          .join(" ");
-
-        const lookup = item.actual_prob_lookup || {};
-        const lookupParts = Object.entries(lookup).map(([k, v]) => {
-          const name = k === "Consensus" ? "Consensus" : MODEL_LABELS[k] || k;
-          return `${name}: <strong>${(v.prob * 100).toFixed(2)}%</strong> (#${v.rank})`;
-        });
-
-        const modelsHtml = Object.entries(item.models || {})
-          .map(([mKey, mVal]) => {
-            const pts = mVal.earned_pts ?? 0;
-            const pairsHtml =
-              (mVal.top_pairs_prob || [])
-                .map((tp) => formatPairSpan(tp.pair, `${(tp.prob * 100).toFixed(1)}%`, pairCounts))
-                .join(" ") || (mVal.top_pairs || []).map((p) => formatPairSpan(p, "", pairCounts)).join(" ");
-
-            return `
-              <div class="model-row">
-                <div class="model-row-top">
-                  <span class="model-name">${MODEL_LABELS[mKey] || mKey}</span>
-                  <span class="pts-badge ${pts === 0 ? "zero" : ""}">${pts > 0 ? `+${pts.toFixed(1)} pts` : "0.0 pts"}</span>
-                </div>
-                <div class="model-detail-flex">
-                  Anchors: ${formatAnchorSpan(mVal.anchor_digit, anchorCounts)} / ${formatAnchorSpan(mVal.backup_digit, anchorCounts)}
-                  • Pairs: ${pairsHtml}
-                </div>
-              </div>
-            `;
-          })
-          .join("");
-
-        return `
-          <article class="winlog-card outcome-${item.outcome}">
-            <div class="pred-date-title">${item.short_date} (${item.day_full}) • ${item.session} — Actual: ${item.actual}</div>
-            <div class="wl-pairs-line model-detail">
-              Consensus Anchors: ${formatAnchorSpan(item.primary_anchor.digit, anchorCounts)} & ${formatAnchorSpan(item.secondary_anchor.digit, anchorCounts)}
-              • Pairs: ${consensusPairsHtml}
-            </div>
-            <div class="outcome-pill ${item.outcome}">${badgeTextMap[item.outcome] || item.outcome}</div>
-            ${
-              lookupParts.length
-                ? `<div class="actual-lookup-box">Actual <strong>${item.actual}</strong> Model Probabilities: ${lookupParts.join(" • ")}</div>`
-                : ""
-            }
-            <div class="model-rows">${modelsHtml}</div>
-          </article>
-        `;
-      })
-      .join("");
-}
-
-/* 6. 5-Model Committee Weights Tab */
 function renderWeights() {
   const weights = predData.model_weights || {};
   const stats = predData.model_stats || {};
@@ -728,7 +631,6 @@ function renderWeights() {
     .join("");
 }
 
-/* 7. Draw Logger + GitHub API Commit */
 function populateLoggerSlots() {
   const sel = document.getElementById("slotSelect");
   const openRows = drawsData.filter((r) => r.Winning_Number === "").slice(0, 6);
@@ -781,7 +683,6 @@ async function commitDrawsCsv(updatedRows, message) {
   return true;
 }
 
-/* Event Wiring */
 document.addEventListener("DOMContentLoaded", () => {
   fetchData();
 
@@ -803,27 +704,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let touchStartX = 0;
   const stripCard = document.getElementById("weekStripCard");
-  stripCard.addEventListener(
-    "touchstart",
-    (e) => {
-      touchStartX = e.changedTouches[0].screenX;
-    },
-    { passive: true }
-  );
-  stripCard.addEventListener(
-    "touchend",
-    (e) => {
-      const dx = e.changedTouches[0].screenX - touchStartX;
-      if (dx > 45 && topWeekOffset === 0) {
-        topWeekOffset = 1;
-        renderWeekStrip();
-      } else if (dx < -45 && topWeekOffset === 1) {
-        topWeekOffset = 0;
-        renderWeekStrip();
-      }
-    },
-    { passive: true }
-  );
+  stripCard.addEventListener("touchstart", (e) => {
+    touchStartX = e.changedTouches[0].screenX;
+  }, { passive: true });
+  stripCard.addEventListener("touchend", (e) => {
+    const dx = e.changedTouches[0].screenX - touchStartX;
+    if (dx > 45 && topWeekOffset === 0) {
+      topWeekOffset = 1;
+      renderWeekStrip();
+    } else if (dx < -45 && topWeekOffset === 1) {
+      topWeekOffset = 0;
+      renderWeekStrip();
+    }
+  }, { passive: true });
 
   document.getElementById("droughtTabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".drought-tab");
